@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Video Generator</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <div class="page">
+
+    <!-- ── Header ─────────────────────────────────────────────────── -->
+    <header class="header">
+      <h1 class="header__title">AI Video Generator</h1>
+      <p class="header__sub">Turn any topic into a narrated multi-scene video</p>
+    </header>
+
+    <!-- ── Main ───────────────────────────────────────────────────── -->
+    <main class="main">
+
+      <!-- Form card -->
+      <section class="card" id="form-card">
+        <h2 class="card__title">New Video</h2>
+
+        <form id="generate-form" novalidate>
+
+          <div class="field">
+            <label class="field__label" for="topic">Topic</label>
+            <input
+              class="field__input"
+              id="topic"
+              type="text"
+              placeholder="e.g. motivation, artificial intelligence, healthy living"
+              maxlength="200"
+              required
+              autocomplete="off"
+            />
+            <span class="field__hint">What should the video be about?</span>
+          </div>
+
+          <div class="field">
+            <label class="field__label" for="scene-count">Number of scenes</label>
+            <input
+              class="field__input field__input--short"
+              id="scene-count"
+              type="number"
+              min="1"
+              max="10"
+              value="3"
+            />
+            <span class="field__hint">1 – 10 scenes (default: 3)</span>
+          </div>
+
+          <button class="btn btn--primary" type="submit" id="submit-btn">
+            <span class="btn__label">Generate Video</span>
+            <span class="btn__spinner" aria-hidden="true"></span>
+          </button>
+
+        </form>
+      </section>
+
+      <!-- Progress card (hidden until job starts) -->
+      <section class="card card--progress" id="progress-card" hidden>
+
+        <div class="job-header">
+          <h2 class="card__title" id="job-topic-label">Generating…</h2>
+          <span class="badge" id="status-badge">pending</span>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-bar">
+            <div class="progress-bar__fill" id="progress-fill"></div>
+          </div>
+          <span class="progress-pct" id="progress-pct">0%</span>
+        </div>
+
+        <p class="step-label" id="step-label">Queued</p>
+
+        <p class="job-id-label">Job ID: <code id="job-id-display"></code></p>
+
+      </section>
+
+      <!-- Error card (hidden until failure) -->
+      <section class="card card--error" id="error-card" hidden>
+        <h2 class="card__title">Generation Failed</h2>
+        <p class="error-message" id="error-message"></p>
+        <button class="btn btn--secondary" id="retry-btn">Try Again</button>
+      </section>
+
+      <!-- Result card (hidden until done) -->
+      <section class="card card--result" id="result-card" hidden>
+        <h2 class="card__title">Your Video is Ready</h2>
+
+        <div class="video-wrap">
+          <video
+            id="result-video"
+            controls
+            playsinline
+            preload="metadata"
+          ></video>
+        </div>
+
+        <div class="result-actions">
+          <a class="btn btn--primary" id="download-btn" download>
+            Download MP4
+          </a>
+          <button class="btn btn--secondary" id="new-video-btn">
+            Make Another
+          </button>
+        </div>
+      </section>
+
+    </main>
+
+    <footer class="footer">
+      <p>Backend: <code id="api-base-display"></code></p>
+    </footer>
+
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
