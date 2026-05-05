@@ -56,7 +56,24 @@ def _pipeline_worker(
             visual_style=visual_style,
         )
 
-        job_manager.set_done(job_id=job_id, video_path=result.video_path)
+        job_manager.set_done(
+            job_id=job_id,
+            video_path=result.video_path,
+            thumbnail_path=result.thumbnail_path,
+            duration_seconds=result.duration_seconds,
+        )
+
+        # Update usage log with real duration so avg_duration_seconds is accurate.
+        # This is best-effort — if the job has no usage log (anonymous job), it's a no-op.
+        if result.duration_seconds is not None:
+            try:
+                from app.services.user.user_manager import user_manager as um
+                um.update_usage_duration(
+                    job_id=job_id,
+                    duration_seconds=result.duration_seconds,
+                )
+            except Exception as exc:
+                logger.warning("[job:%s] Could not update usage duration: %s", job_id, exc)
 
     except PipelineError as exc:
         logger.error("[job:%s] Pipeline error: %s", job_id, exc)

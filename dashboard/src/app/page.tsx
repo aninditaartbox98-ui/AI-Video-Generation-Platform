@@ -54,29 +54,44 @@ function HealthDot({ status }: { status: "ok" | "error" | undefined }) {
 }
 
 export default function DashboardPage() {
-  const { data: jobs, isLoading: jobsLoading } = useQuery({
+  const { data: jobs, isLoading: jobsLoading, isError: jobsError } = useQuery({
     queryKey: ["jobs", 0],
     queryFn: () => fetchJobs({ limit: 5, offset: 0 }),
     refetchInterval: 5000,
+    retry: 1,
   });
 
-  const { data: health } = useQuery({
+  const { data: health, isError: healthError } = useQuery({
     queryKey: ["health"],
     queryFn: fetchHealth,
     refetchInterval: 30_000,
     retry: false,
   });
 
-  const { data: stats, isLoading: statsLoading } = useQuery({
+  const { data: stats, isLoading: statsLoading, isError: statsError } = useQuery({
     queryKey: ["admin-stats"],
     queryFn: fetchSystemStats,
     refetchInterval: 15_000,
+    retry: 1,
   });
+
+  const backendDown = jobsError || statsError || healthError;
 
   const recentJobs = jobs?.jobs ?? [];
 
   return (
     <div className="space-y-8 fade-in">
+      {/* Backend unreachable banner */}
+      {backendDown && (
+        <div className="flex items-center gap-3 bg-red-500/10 border border-red-500/30 rounded-xl px-5 py-3.5 text-sm text-red-400">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>
+            Cannot reach backend at <code className="font-mono text-red-300">localhost:8001</code>.
+            Make sure the backend server is running.
+          </span>
+        </div>
+      )}
+
       {/* Hero */}
       <div className="flex items-start justify-between flex-wrap gap-4">
         <div>
@@ -98,10 +113,10 @@ export default function DashboardPage() {
 
       {/* Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard label="Total Jobs"   value={stats?.total_jobs  ?? "—"} sub="all time"          color="accent"  loading={statsLoading} />
-        <StatCard label="Completed"    value={stats?.done_jobs   ?? "—"} sub="successful"        color="emerald" loading={statsLoading} />
-        <StatCard label="Failed"       value={stats?.failed_jobs ?? "—"} sub="need attention"    color="red"     loading={statsLoading} />
-        <StatCard label="Active Now"   value={stats?.active_jobs ?? "—"} sub="processing"        color="amber"   loading={statsLoading} />
+        <StatCard label="Total Jobs"   value={statsError ? "—" : (stats?.total_jobs  ?? "—")} sub="all time"          color="accent"  loading={statsLoading && !statsError} />
+        <StatCard label="Completed"    value={statsError ? "—" : (stats?.done_jobs   ?? "—")} sub="successful"        color="emerald" loading={statsLoading && !statsError} />
+        <StatCard label="Failed"       value={statsError ? "—" : (stats?.failed_jobs ?? "—")} sub="need attention"    color="red"     loading={statsLoading && !statsError} />
+        <StatCard label="Active Now"   value={statsError ? "—" : (stats?.active_jobs ?? "—")} sub="processing"        color="amber"   loading={statsLoading && !statsError} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -126,6 +141,11 @@ export default function DashboardPage() {
                   <Skeleton className="h-5 w-20 rounded-full" />
                 </div>
               ))}
+            </div>
+          ) : jobsError ? (
+            <div className="flex items-center gap-2 px-5 py-8 text-sm text-red-400">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              Backend unreachable — start the server to see jobs.
             </div>
           ) : recentJobs.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center px-6">
@@ -192,6 +212,11 @@ export default function DashboardPage() {
                     </span>
                   </div>
                 ))
+              ) : healthError ? (
+                <div className="flex items-center gap-2 py-2 text-xs text-red-400">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  Backend unreachable
+                </div>
               ) : (
                 <div className="space-y-3">
                   {["FFmpeg", "LLM", "TTS", "Visual"].map((s) => (

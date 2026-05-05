@@ -179,3 +179,6 @@ logs/
 # Assets
 backend/assets/outputs/
 backend/assets/scripts/
+
+!dashboard/src/lib/
+!dashboard/src/lib/**

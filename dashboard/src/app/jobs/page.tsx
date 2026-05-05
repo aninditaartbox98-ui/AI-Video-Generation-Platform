@@ -1,13 +1,16 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { fetchJobs } from "@/lib/api";
-import { JobRow } from "@/components/JobRow";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { fetchJobs, retryJob, deleteJob } from "@/lib/api";
+import { VideoCard } from "@/components/VideoCard";
+import { VideoPreviewModal } from "@/components/VideoPreviewModal";
 import { JobRowSkeleton } from "@/components/Skeleton";
-import { RefreshCw, Search, Film, Sparkles } from "lucide-react";
+import { RefreshCw, Search, Film, Sparkles, LayoutGrid, List, SortAsc, SortDesc } from "lucide-react";
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import clsx from "clsx";
+import { JobRow } from "@/components/JobRow";
+import { useToast } from "@/components/Toast";
 
 const PAGE_SIZE = 20;
 const STATUS_FILTERS = ["all", "pending", "processing", "done", "failed"] as const;
@@ -19,9 +22,17 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
 };
 
 export default function JobsPage() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
   const [offset, setOffset] = useState(0);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
+  const [view, setView] = useState<"grid" | "list">("grid");
+  const [sort, setSort] = useState<"latest" | "oldest">("latest");
+  const [previewJobId, setPreviewJobId] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ["jobs", offset, statusFilter],
@@ -33,19 +44,53 @@ export default function JobsPage() {
     refetchInterval: 3000,
   });
 
+  const retryMutation = useMutation({
+    mutationFn: (jobId: string) => retryJob(jobId),
+    onMutate: (jobId) => setRetryingId(jobId),
+    onSuccess: (newJob) => {
+      toast("success", "Job resubmitted.");
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      setPreviewJobId(newJob.job_id);
+    },
+    onError: (err: Error) => toast("error", err.message),
+    onSettled: () => setRetryingId(null),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (jobId: string) => deleteJob(jobId),
+    onMutate: (jobId) => setDeletingId(jobId),
+    onSuccess: () => {
+      toast("success", "Job cancelled.");
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      setPreviewJobId(null);
+    },
+    onError: (err: Error) => toast("error", err.message),
+    onSettled: () => setDeletingId(null),
+  });
+
   const allJobs = data?.jobs ?? [];
   const total = data?.total ?? 0;
 
-  // Client-side search filter (server handles status filtering)
   const filtered = useMemo(() => {
-    return allJobs.filter((j) => {
-      const matchSearch = !search || j.topic.toLowerCase().includes(search.toLowerCase()) || j.job_id.includes(search);
-      return matchSearch;
-    });
-  }, [allJobs, search]);
+    let result = allJobs;
+    if (search) {
+      const q = search.toLowerCase();
+      result = result.filter(
+        (j) => j.topic.toLowerCase().includes(q) || j.job_id.includes(q)
+      );
+    }
+    if (sort === "oldest") {
+      result = [...result].reverse();
+    }
+    return result;
+  }, [allJobs, search, sort]);
 
   const totalPages = Math.ceil(total / PAGE_SIZE);
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+
+  const previewJob = previewJobId
+    ? (filtered.find((j) => j.job_id === previewJobId) ?? allJobs.find((j) => j.job_id === previewJobId))
+    : undefined;
 
   return (
     <div className="space-y-5 fade-in">
@@ -58,6 +103,54 @@ export default function JobsPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {/* View toggle */}
+          <div className="flex items-center bg-surface-2 border border-border rounded-lg p-1 gap-1">
+            <button
+              onClick={() => setView("grid")}
+              className={clsx(
+                "p-1.5 rounded-md transition",
+                view === "grid" ? "bg-accent text-white" : "text-slate-400 hover:text-slate-200"
+              )}
+              title="Grid view"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setView("list")}
+              className={clsx(
+                "p-1.5 rounded-md transition",
+                view === "list" ? "bg-accent text-white" : "text-slate-400 hover:text-slate-200"
+              )}
+              title="List view"
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Sort toggle */}
+          <div className="flex items-center bg-surface-2 border border-border rounded-lg p-1 gap-1">
+            <button
+              onClick={() => setSort("latest")}
+              className={clsx(
+                "p-1.5 rounded-md transition",
+                sort === "latest" ? "bg-accent text-white" : "text-slate-400 hover:text-slate-200"
+              )}
+              title="Latest first"
+            >
+              <SortDesc className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setSort("oldest")}
+              className={clsx(
+                "p-1.5 rounded-md transition",
+                sort === "oldest" ? "bg-accent text-white" : "text-slate-400 hover:text-slate-200"
+              )}
+              title="Oldest first"
+            >
+              <SortAsc className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
           <button
             onClick={() => refetch()}
             disabled={isFetching}
@@ -78,7 +171,6 @@ export default function JobsPage() {
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3">
-        {/* Search */}
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
           <input
@@ -89,18 +181,14 @@ export default function JobsPage() {
             className="w-full bg-surface-2 border border-border rounded-lg pl-9 pr-4 py-2 text-sm text-slate-200 placeholder-slate-600 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition"
           />
         </div>
-
-        {/* Status tabs */}
         <div className="flex items-center gap-1 bg-surface-2 border border-border rounded-lg p-1">
           {STATUS_FILTERS.map((s) => (
             <button
               key={s}
-              onClick={() => setStatusFilter(s)}
+              onClick={() => { setStatusFilter(s); setOffset(0); }}
               className={clsx(
                 "px-3 py-1 rounded-md text-xs font-medium transition-all",
-                statusFilter === s
-                  ? "bg-accent text-white"
-                  : "text-slate-400 hover:text-slate-200"
+                statusFilter === s ? "bg-accent text-white" : "text-slate-400 hover:text-slate-200"
               )}
             >
               {STATUS_LABELS[s]}
@@ -109,14 +197,22 @@ export default function JobsPage() {
         </div>
       </div>
 
-      {/* Table */}
+      {/* Content */}
       {isLoading ? (
-        <div className="bg-surface border border-border rounded-xl overflow-hidden">
-          <div className="grid grid-cols-[1fr_2fr_120px_100px_140px] gap-4 px-4 py-3 border-b border-border text-xs font-semibold uppercase tracking-widest text-slate-500">
-            <span>Job ID</span><span>Topic</span><span>Status</span><span>Progress</span><span>Created</span>
+        view === "grid" ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {[...Array(8)].map((_, i) => (
+              <div key={i} className="rounded-3xl border border-border bg-surface h-80 animate-pulse" />
+            ))}
           </div>
-          {[...Array(5)].map((_, i) => <JobRowSkeleton key={i} />)}
-        </div>
+        ) : (
+          <div className="bg-surface border border-border rounded-xl overflow-hidden">
+            <div className="grid grid-cols-[1fr_2fr_120px_100px_140px] gap-4 px-4 py-3 border-b border-border text-xs font-semibold uppercase tracking-widest text-slate-500">
+              <span>Job ID</span><span>Topic</span><span>Status</span><span>Progress</span><span>Created</span>
+            </div>
+            {[...Array(5)].map((_, i) => <JobRowSkeleton key={i} />)}
+          </div>
+        )
       ) : isError ? (
         <div className="bg-red-500/10 border border-red-500/30 rounded-xl px-5 py-4 text-sm text-red-400 flex items-center gap-2">
           <span className="w-1.5 h-1.5 rounded-full bg-red-400 shrink-0" />
@@ -144,6 +240,20 @@ export default function JobsPage() {
               Create your first video
             </Link>
           )}
+        </div>
+      ) : view === "grid" ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {filtered.map((job) => (
+            <VideoCard
+              key={job.job_id}
+              job={job}
+              isRetrying={retryingId === job.job_id}
+              isDeleting={deletingId === job.job_id}
+              onPreview={(id) => setPreviewJobId(id)}
+              onRetry={(id) => retryMutation.mutate(id)}
+              onDelete={(id) => deleteMutation.mutate(id)}
+            />
+          ))}
         </div>
       ) : (
         <div className="bg-surface border border-border rounded-xl overflow-hidden">
@@ -182,6 +292,17 @@ export default function JobsPage() {
           </div>
         </div>
       )}
+
+      {/* Preview modal */}
+      <VideoPreviewModal
+        open={!!previewJobId}
+        job={previewJob}
+        isRetrying={retryingId === previewJobId}
+        isDeleting={deletingId === previewJobId}
+        onClose={() => setPreviewJobId(null)}
+        onRetry={(id) => retryMutation.mutate(id)}
+        onDelete={(id) => deleteMutation.mutate(id)}
+      />
     </div>
   );
 }

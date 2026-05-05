@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
 from app.api.user_routes import router as user_router
+from app.api.config_routes import router as config_router
 from app.core.config import settings
 from app.services.health.health_service import run_health_checks
 from app.services.job.job_manager import job_manager
@@ -41,6 +42,7 @@ app.add_middleware(
 
 app.include_router(router, prefix="/api/v1")
 app.include_router(user_router, prefix="/api/v1")
+app.include_router(config_router, prefix="/api/v1")
 
 
 @app.on_event("startup")

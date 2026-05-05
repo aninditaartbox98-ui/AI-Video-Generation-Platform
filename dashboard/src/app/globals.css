@@ -2,50 +2,41 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================
+   DESIGN TOKENS
+   ============================================ */
 :root {
   --bg: #0f1117;
 }
 
+/* ============================================
+   BASE RESET
+   ============================================ */
 html, body {
   background-color: var(--bg);
   color: #e2e8f0;
   min-height: 100vh;
 }
 
-/* Scrollbar */
+/* ============================================
+   SCROLLBAR
+   ============================================ */
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #2e3350; border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: #6c63ff; }
 
-/* Smooth focus rings */
+/* ============================================
+   FOCUS RINGS
+   ============================================ */
 *:focus-visible {
   outline: 2px solid #6c63ff;
   outline-offset: 2px;
 }
 
-/* Slide-in animation for toasts */
-@keyframes slideInFromBottom {
-  from { transform: translateY(12px); opacity: 0; }
-  to   { transform: translateY(0);    opacity: 1; }
-}
-.animate-in { animation: slideInFromBottom 0.2s ease forwards; }
-
-/* Fade in */
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-.fade-in { animation: fadeIn 0.3s ease forwards; }
-
-/* Pulse glow for active jobs */
-@keyframes pulseGlow {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(108, 99, 255, 0.3); }
-  50%       { box-shadow: 0 0 0 6px rgba(108, 99, 255, 0); }
-}
-.pulse-glow { animation: pulseGlow 2s ease-in-out infinite; }
-
-/* Range input */
+/* ============================================
+   RANGE INPUT
+   ============================================ */
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -53,6 +44,7 @@ input[type="range"] {
   border-radius: 99px;
   background: #22263a;
   outline: none;
+  border: none;
 }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -67,4 +59,83 @@ input[type="range"]::-webkit-slider-thumb {
 }
 input[type="range"]::-webkit-slider-thumb:hover {
   box-shadow: 0 0 0 4px rgba(108,99,255,0.4);
+}
+
+/* ============================================
+   ANIMATIONS
+   ============================================ */
+
+/* Slide-in for toasts */
+@keyframes slideInFromBottom {
+  from { transform: translateY(12px); opacity: 0; }
+  to   { transform: translateY(0);    opacity: 1; }
+}
+.animate-in { animation: slideInFromBottom 0.2s ease forwards; }
+
+/* Fade in for pages */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.fade-in { animation: fadeIn 0.3s ease forwards; }
+
+/* Pulse glow for active jobs */
+@keyframes pulseGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(108, 99, 255, 0.3); }
+  50%       { box-shadow: 0 0 0 6px rgba(108, 99, 255, 0); }
+}
+.pulse-glow { animation: pulseGlow 2s ease-in-out infinite; }
+
+/* Loader spinner */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ============================================
+   UTILITY COMPONENT CLASSES
+   Used by create page and shared components
+   ============================================ */
+
+.input-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #94a3b8; /* slate-400 */
+  margin-bottom: 0.5rem;
+}
+
+.input-field {
+  width: 100%;
+  background: #22263a; /* surface-2 */
+  border: 1px solid #2e3350; /* border */
+  border-radius: 0.75rem;
+  padding: 0.75rem 1rem;
+  color: #e2e8f0;
+  font-size: 0.875rem;
+  transition: border-color 0.2s, box-shadow 0.2s;
+  outline: none;
+}
+.input-field::placeholder { color: #475569; }
+.input-field:focus {
+  border-color: #6c63ff;
+  box-shadow: 0 0 0 2px rgba(108, 99, 255, 0.2);
+}
+
+.panel {
+  background: #1a1d27; /* surface */
+  border: 1px solid #2e3350; /* border */
+  border-radius: 0.75rem;
+}
+
+.panel-header {
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid #2e3350;
+}
+
+.panel-body {
+  padding: 1.5rem;
 }

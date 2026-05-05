@@ -1,15 +1,16 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { fetchSystemStats, fetchJobs } from "@/lib/api";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { fetchSystemStats, fetchJobs, retryJob, cancelJob } from "@/lib/api";
 import { Skeleton } from "@/components/Skeleton";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
   Activity, AlertCircle, CheckCircle2, Film,
-  Users, TrendingUp, RefreshCw, Clock,
+  Users, TrendingUp, RefreshCw, Clock, RotateCcw, XCircle,
 } from "lucide-react";
 import clsx from "clsx";
 import Link from "next/link";
+import { useToast } from "@/components/Toast";
 
 function StatCard({
   icon: Icon, label, value, sub, variant = "default",
@@ -46,6 +47,9 @@ function formatDate(iso: string) {
 }
 
 export default function AdminPage() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
   const { data: stats, isLoading: statsLoading, refetch, isFetching } = useQuery({
     queryKey: ["admin-stats"],
     queryFn: fetchSystemStats,
@@ -58,8 +62,37 @@ export default function AdminPage() {
     refetchInterval: 10_000,
   });
 
+  const { data: failedData, isLoading: failedLoading } = useQuery({
+    queryKey: ["jobs-failed"],
+    queryFn: () => fetchJobs({ limit: 20, offset: 0, status: "failed" }),
+    refetchInterval: 10_000,
+  });
+
+  const retryMutation = useMutation({
+    mutationFn: (jobId: string) => retryJob(jobId),
+    onSuccess: (newJob) => {
+      toast("success", `Job resubmitted → ${newJob.job_id}`);
+      queryClient.invalidateQueries({ queryKey: ["jobs-failed"] });
+      queryClient.invalidateQueries({ queryKey: ["jobs-admin"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+    },
+    onError: (err: Error) => toast("error", err.message),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (jobId: string) => cancelJob(jobId),
+    onSuccess: () => {
+      toast("success", "Job cancelled.");
+      queryClient.invalidateQueries({ queryKey: ["jobs-failed"] });
+      queryClient.invalidateQueries({ queryKey: ["jobs-admin"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+    },
+    onError: (err: Error) => toast("error", err.message),
+  });
+
   const failurePercent = stats ? `${(stats.failure_rate * 100).toFixed(1)}%` : "—";
   const recentJobs = recentData?.jobs ?? [];
+  const failedJobs = failedData?.jobs ?? [];
 
   return (
     <div className="space-y-6 fade-in">
@@ -124,27 +157,40 @@ export default function AdminPage() {
           ) : (
             <div>
               {recentJobs.map((job) => (
-                <Link
+                <div
                   key={job.job_id}
-                  href={`/jobs/${job.job_id}`}
                   className="flex items-center gap-4 px-5 py-3 border-b border-border last:border-0 hover:bg-surface-2 transition-colors"
                 >
-                  <code className="text-xs font-mono text-slate-500 w-20 shrink-0 truncate">
-                    {job.job_id}
-                  </code>
-                  <span className="flex-1 text-sm text-slate-300 truncate capitalize">{job.topic}</span>
-                  <StatusBadge status={job.status} />
-                  <span className="text-xs text-slate-600 shrink-0 hidden sm:block">
-                    {formatDate(job.created_at)}
-                  </span>
-                </Link>
+                  <Link href={`/jobs/${job.job_id}`} className="flex items-center gap-4 flex-1 min-w-0">
+                    <code className="text-xs font-mono text-slate-500 w-20 shrink-0 truncate">
+                      {job.job_id}
+                    </code>
+                    <span className="flex-1 text-sm text-slate-300 truncate capitalize">{job.topic}</span>
+                    <StatusBadge status={job.status} />
+                    <span className="text-xs text-slate-600 shrink-0 hidden sm:block">
+                      {formatDate(job.created_at)}
+                    </span>
+                  </Link>
+                  {job.status === "pending" && (
+                    <button
+                      onClick={() => cancelMutation.mutate(job.job_id)}
+                      disabled={cancelMutation.isPending && cancelMutation.variables === job.job_id}
+                      className="shrink-0 inline-flex items-center gap-1 text-xs font-medium text-red-400 hover:text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 px-2 py-1 rounded-full transition disabled:opacity-50"
+                      title="Cancel pending job"
+                    >
+                      <XCircle className="w-3 h-3" />
+                      Cancel
+                    </button>
+                  )}
+                </div>
               ))}
             </div>
           )}
         </div>
 
-        {/* System load */}
+        {/* Right column */}
         <div className="space-y-4">
+          {/* System load */}
           <div className="bg-surface border border-border rounded-xl p-5">
             <h2 className="text-sm font-semibold text-slate-200 mb-4">System Load</h2>
             {stats ? (
@@ -203,6 +249,76 @@ export default function AdminPage() {
             ) : (
               <div className="space-y-4">
                 {[...Array(3)].map((_, i) => <Skeleton key={i} className="h-6" />)}
+              </div>
+            )}
+          </div>
+
+          {/* Failed Jobs */}
+          <div className="bg-surface border border-border rounded-xl overflow-hidden">
+            <div className="flex items-center gap-2 px-5 py-4 border-b border-border">
+              <AlertCircle className="w-4 h-4 text-red-400" />
+              <h2 className="text-sm font-semibold text-slate-200">Failed Jobs</h2>
+              {failedJobs.length > 0 && (
+                <span className="ml-auto text-xs font-semibold text-red-400 bg-red-500/10 border border-red-500/20 px-2 py-0.5 rounded-full">
+                  {failedJobs.length}
+                </span>
+              )}
+            </div>
+            {failedLoading ? (
+              <div className="p-4 space-y-3">
+                {[...Array(3)].map((_, i) => (
+                  <div key={i} className="flex items-center gap-3">
+                    <Skeleton className="h-3 w-16" />
+                    <Skeleton className="h-3 flex-1" />
+                  </div>
+                ))}
+              </div>
+            ) : failedJobs.length === 0 ? (
+              <div className="flex items-center justify-center py-8 text-slate-500 text-sm">
+                No failed jobs
+              </div>
+            ) : (
+              <div>
+                {failedJobs.map((job) => (
+                  <div
+                    key={job.job_id}
+                    className="px-5 py-3 border-b border-border last:border-0 hover:bg-surface-2 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <Link href={`/jobs/${job.job_id}`}>
+                        <code className="text-xs font-mono text-slate-500 hover:text-accent transition truncate">
+                          {job.job_id}
+                        </code>
+                      </Link>
+                      <span className="text-xs text-slate-600 shrink-0">
+                        {formatDate(job.created_at)}
+                      </span>
+                    </div>
+                    <p className="text-sm text-slate-300 capitalize truncate mb-1">{job.topic}</p>
+                    {job.error && (
+                      <p className="text-xs text-red-400 truncate mb-2" title={job.error}>
+                        {job.error.length > 80 ? job.error.slice(0, 80) + "…" : job.error}
+                      </p>
+                    )}
+                    {/* Action buttons */}
+                    <div className="flex items-center gap-2 mt-2">
+                      <button
+                        onClick={() => retryMutation.mutate(job.job_id)}
+                        disabled={retryMutation.isPending && retryMutation.variables === job.job_id}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-light bg-accent/10 hover:bg-accent/20 border border-accent/20 px-2.5 py-1 rounded-full transition disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Retry
+                      </button>
+                      <Link
+                        href={`/jobs/${job.job_id}`}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-200 bg-surface border border-border px-2.5 py-1 rounded-full transition"
+                      >
+                        View
+                      </Link>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

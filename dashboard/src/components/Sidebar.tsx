@@ -32,7 +32,7 @@ export function Sidebar() {
         <SidebarContent pathname={pathname} />
       </aside>
 
-      {/* Mobile bottom nav — show first 4 items to avoid overflow */}
+      {/* Mobile bottom nav */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface border-t border-border flex items-center justify-around px-2 py-2">
         {NAV.slice(0, 5).map(({ href, label, icon: Icon }) => {
           const active = href === "/" ? pathname === "/" : pathname.startsWith(href);

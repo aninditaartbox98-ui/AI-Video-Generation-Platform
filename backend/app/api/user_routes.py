@@ -1,24 +1,33 @@
 """
 User, Credit, and Admin API Routes
 ===================================
+IMPORTANT: /users/me* routes MUST be declared before /users/{user_id}* routes.
+FastAPI matches routes in registration order — if {user_id} comes first,
+the literal string "me" gets matched as a user_id.
+
 Endpoints:
-  POST /users                        — create user + generate API key
-  GET  /users/{user_id}              — get user profile
-  GET  /users/{user_id}/usage        — usage summary (credits, jobs, avg time)
-  GET  /users/{user_id}/keys         — list API key metadata
-  POST /users/{user_id}/keys         — generate new API key
-  DELETE /users/{user_id}/keys/{key_id} — revoke API key
-  POST /users/{user_id}/credits      — add credits (admin action)
-  GET  /credits/estimate             — estimate cost for a job
-  GET  /admin/stats                  — system-wide stats
+  POST /users                           — create user + generate API key
+  GET  /users/me                        — get current user profile (per-user key)
+  GET  /users/me/usage                  — current user usage summary
+  GET  /users/me/keys                   — current user API keys
+  POST /users/me/keys                   — generate new key for current user
+  DELETE /users/me/keys/{key_id}        — revoke key for current user
+  GET  /users/{user_id}                 — get user profile by ID
+  GET  /users/{user_id}/usage           — usage summary by user ID
+  GET  /users/{user_id}/keys            — list API keys by user ID
+  POST /users/{user_id}/keys            — generate new key by user ID
+  DELETE /users/{user_id}/keys/{key_id} — revoke key by user ID
+  POST /users/{user_id}/credits         — add credits (admin action)
+  GET  /credits/estimate                — estimate cost for a job
+  GET  /admin/stats                     — system-wide stats
 """
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.core.config import settings
-from app.middleware.auth import require_api_key
+from app.middleware.auth import require_api_key, get_current_user
 from app.models.schemas import (
     ApiKeyMetadata,
     ApiKeyResponse,
@@ -34,6 +43,17 @@ from app.services.user.user_manager import user_manager
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _require_admin(request: Request) -> None:
+    if get_current_user(request) is not None:
+        raise HTTPException(status_code=403, detail="Admin access required.")
+
+
+def _require_self_or_admin(request: Request, user_id: str) -> None:
+    user = get_current_user(request)
+    if user is not None and user.user_id != user_id:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found.")
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +72,8 @@ router = APIRouter()
     tags=["Users"],
     dependencies=[Depends(require_api_key)],
 )
-async def create_user(request: UserCreateRequest) -> ApiKeyResponse:
+async def create_user(request: UserCreateRequest, http_request: Request) -> ApiKeyResponse:
+    _require_admin(http_request)
     try:
         user, raw_key = user_manager.create_user(
             name=request.name,
@@ -73,17 +94,138 @@ async def create_user(request: UserCreateRequest) -> ApiKeyResponse:
 
 
 # ---------------------------------------------------------------------------
-# GET /users/{user_id}
+# /users/me* — current user endpoints (MUST come before /users/{user_id})
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/users/me",
+    response_model=UserResponse,
+    summary="Get current user profile",
+    description="Returns the authenticated user's profile when using a per-user API key.",
+    tags=["Users"],
+    dependencies=[Depends(require_api_key)],
+)
+async def get_current_user_profile(request: Request) -> UserResponse:
+    user = get_current_user(request)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Per-user API key required for this endpoint.",
+        )
+    return UserResponse(
+        user_id=user.user_id,
+        name=user.name,
+        email=user.email,
+        credits=user.credits,
+        created_at=user.created_at.isoformat(),
+    )
+
+
+@router.get(
+    "/users/me/usage",
+    response_model=UsageSummaryResponse,
+    summary="Get usage summary for the current user",
+    tags=["Users"],
+    dependencies=[Depends(require_api_key)],
+)
+async def get_current_user_usage(request: Request) -> UsageSummaryResponse:
+    user = get_current_user(request)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Per-user API key required for this endpoint.",
+        )
+    summary = user_manager.get_usage(user.user_id)
+    return UsageSummaryResponse(
+        user_id=summary.user_id,
+        credits_remaining=summary.credits_remaining,
+        credits_used=summary.credits_used,
+        jobs_count=summary.jobs_count,
+        avg_duration_seconds=summary.avg_duration_seconds,
+    )
+
+
+@router.get(
+    "/users/me/keys",
+    response_model=list[ApiKeyMetadata],
+    summary="List API keys for the current user",
+    tags=["Users"],
+    dependencies=[Depends(require_api_key)],
+)
+async def list_current_user_api_keys(request: Request) -> list[ApiKeyMetadata]:
+    user = get_current_user(request)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Per-user API key required for this endpoint.",
+        )
+    keys = user_manager.get_api_keys(user.user_id)
+    return [
+        ApiKeyMetadata(
+            key_id=k["key_id"],
+            key_prefix=k["key_prefix"],
+            created_at=k["created_at"],
+            last_used=k["last_used"],
+        )
+        for k in keys
+    ]
+
+
+@router.post(
+    "/users/me/keys",
+    response_model=ApiKeyResponse,
+    status_code=201,
+    summary="Generate a new API key for the current user",
+    tags=["Users"],
+    dependencies=[Depends(require_api_key)],
+)
+async def generate_current_user_api_key(request: Request) -> ApiKeyResponse:
+    user = get_current_user(request)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Per-user API key required for this endpoint.",
+        )
+    raw_key = user_manager.generate_api_key(user.user_id)
+    return ApiKeyResponse(
+        raw_key=raw_key,
+        prefix=raw_key[:12],
+        message="New API key generated. Store it securely — it will not be shown again.",
+    )
+
+
+@router.delete(
+    "/users/me/keys/{key_id}",
+    status_code=204,
+    summary="Revoke an API key for the current user",
+    tags=["Users"],
+    dependencies=[Depends(require_api_key)],
+)
+async def revoke_current_user_api_key(key_id: str, request: Request) -> None:
+    user = get_current_user(request)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Per-user API key required for this endpoint.",
+        )
+    deleted = user_manager.revoke_api_key(key_id=key_id, user_id=user.user_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="API key not found.")
+
+
+# ---------------------------------------------------------------------------
+# /users/{user_id}* — admin/explicit user ID endpoints
 # ---------------------------------------------------------------------------
 
 @router.get(
     "/users/{user_id}",
     response_model=UserResponse,
-    summary="Get user profile",
+    summary="Get user profile by ID",
     tags=["Users"],
     dependencies=[Depends(require_api_key)],
 )
-async def get_user(user_id: str) -> UserResponse:
+async def get_user(user_id: str, http_request: Request) -> UserResponse:
+    _require_self_or_admin(http_request, user_id)
     user = user_manager.get_user(user_id)
     if user is None:
         raise HTTPException(status_code=404, detail=f"User '{user_id}' not found.")
@@ -96,10 +238,6 @@ async def get_user(user_id: str) -> UserResponse:
     )
 
 
-# ---------------------------------------------------------------------------
-# GET /users/{user_id}/usage
-# ---------------------------------------------------------------------------
-
 @router.get(
     "/users/{user_id}/usage",
     response_model=UsageSummaryResponse,
@@ -107,7 +245,8 @@ async def get_user(user_id: str) -> UserResponse:
     tags=["Users"],
     dependencies=[Depends(require_api_key)],
 )
-async def get_usage(user_id: str) -> UsageSummaryResponse:
+async def get_usage(user_id: str, http_request: Request) -> UsageSummaryResponse:
+    _require_self_or_admin(http_request, user_id)
     if user_manager.get_user(user_id) is None:
         raise HTTPException(status_code=404, detail=f"User '{user_id}' not found.")
     summary = user_manager.get_usage(user_id)
@@ -120,10 +259,6 @@ async def get_usage(user_id: str) -> UsageSummaryResponse:
     )
 
 
-# ---------------------------------------------------------------------------
-# GET /users/{user_id}/keys
-# ---------------------------------------------------------------------------
-
 @router.get(
     "/users/{user_id}/keys",
     response_model=list[ApiKeyMetadata],
@@ -131,7 +266,8 @@ async def get_usage(user_id: str) -> UsageSummaryResponse:
     tags=["Users"],
     dependencies=[Depends(require_api_key)],
 )
-async def list_api_keys(user_id: str) -> list[ApiKeyMetadata]:
+async def list_api_keys(user_id: str, http_request: Request) -> list[ApiKeyMetadata]:
+    _require_self_or_admin(http_request, user_id)
     if user_manager.get_user(user_id) is None:
         raise HTTPException(status_code=404, detail=f"User '{user_id}' not found.")
     keys = user_manager.get_api_keys(user_id)
@@ -146,10 +282,6 @@ async def list_api_keys(user_id: str) -> list[ApiKeyMetadata]:
     ]
 
 
-# ---------------------------------------------------------------------------
-# POST /users/{user_id}/keys — generate new key
-# ---------------------------------------------------------------------------
-
 @router.post(
     "/users/{user_id}/keys",
     response_model=ApiKeyResponse,
@@ -158,7 +290,8 @@ async def list_api_keys(user_id: str) -> list[ApiKeyMetadata]:
     tags=["Users"],
     dependencies=[Depends(require_api_key)],
 )
-async def generate_api_key(user_id: str) -> ApiKeyResponse:
+async def generate_api_key(user_id: str, http_request: Request) -> ApiKeyResponse:
+    _require_self_or_admin(http_request, user_id)
     if user_manager.get_user(user_id) is None:
         raise HTTPException(status_code=404, detail=f"User '{user_id}' not found.")
     raw_key = user_manager.generate_api_key(user_id)
@@ -169,10 +302,6 @@ async def generate_api_key(user_id: str) -> ApiKeyResponse:
     )
 
 
-# ---------------------------------------------------------------------------
-# DELETE /users/{user_id}/keys/{key_id}
-# ---------------------------------------------------------------------------
-
 @router.delete(
     "/users/{user_id}/keys/{key_id}",
     status_code=204,
@@ -180,15 +309,12 @@ async def generate_api_key(user_id: str) -> ApiKeyResponse:
     tags=["Users"],
     dependencies=[Depends(require_api_key)],
 )
-async def revoke_api_key(user_id: str, key_id: str) -> None:
+async def revoke_api_key(user_id: str, key_id: str, http_request: Request) -> None:
+    _require_self_or_admin(http_request, user_id)
     deleted = user_manager.revoke_api_key(key_id=key_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="API key not found.")
 
-
-# ---------------------------------------------------------------------------
-# POST /users/{user_id}/credits — add credits
-# ---------------------------------------------------------------------------
 
 @router.post(
     "/users/{user_id}/credits",
@@ -196,7 +322,8 @@ async def revoke_api_key(user_id: str, key_id: str) -> None:
     tags=["Users"],
     dependencies=[Depends(require_api_key)],
 )
-async def add_credits(user_id: str, request: CreditAdjustRequest) -> dict:
+async def add_credits(user_id: str, request: CreditAdjustRequest, http_request: Request) -> dict:
+    _require_admin(http_request)
     if user_manager.get_user(user_id) is None:
         raise HTTPException(status_code=404, detail=f"User '{user_id}' not found.")
     new_balance = user_manager.add_credits(user_id=user_id, amount=request.amount)
@@ -213,8 +340,10 @@ async def add_credits(user_id: str, request: CreditAdjustRequest) -> dict:
     summary="Estimate credit cost for a video job",
     description="Returns the credit cost for a given scene count and whether the user can afford it.",
     tags=["Credits"],
+    dependencies=[Depends(require_api_key)],
 )
 async def estimate_credits(
+    http_request: Request,
     scene_count: int = Query(default=3, ge=1, le=10),
     user_id: str | None = Query(default=None),
 ) -> CreditCostResponse:
@@ -223,10 +352,11 @@ async def estimate_credits(
     can_afford = None
 
     if user_id:
-        user = user_manager.get_user(user_id)
-        if user:
-            credits_remaining = user.credits
-            can_afford = user.credits >= total_cost
+        _require_self_or_admin(http_request, user_id)
+        u = user_manager.get_user(user_id)
+        if u:
+            credits_remaining = u.credits
+            can_afford = u.credits >= total_cost
 
     return CreditCostResponse(
         scene_count=scene_count,
@@ -248,7 +378,8 @@ async def estimate_credits(
     tags=["Admin"],
     dependencies=[Depends(require_api_key)],
 )
-async def get_system_stats() -> SystemStatsResponse:
+async def get_system_stats(http_request: Request) -> SystemStatsResponse:
+    _require_admin(http_request)
     stats = user_manager.get_stats()
     return SystemStatsResponse(
         total_jobs=stats.total_jobs,

@@ -1,14 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: "standalone",
-  async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000"}/api/:path*`,
-      },
-    ];
-  },
+  // NOTE: No rewrites here. All /api/v1/* traffic is handled by
+  // pages/api/v1/[...path].ts which injects the X-API-Key from the
+  // session cookie before forwarding to the backend.
 };
 
 module.exports = nextConfig;

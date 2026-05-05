@@ -56,6 +56,10 @@ def _check_llm() -> tuple[str, str]:
 def _check_tts() -> tuple[str, str]:
     """Verify TTS provider is configured."""
     provider = settings.TTS_PROVIDER.lower()
+    if provider == "silent":
+        return "ok", "silent (dev mode — FFmpeg-generated silence, no speech)"
+    if provider == "gtts":
+        return "ok", "gtts (Google TTS — free, real speech, no API key required)"
     if provider == "coqui":
         return "ok", f"coqui, model={settings.TTS_COQUI_MODEL!r}"
     if provider == "elevenlabs":
@@ -71,7 +75,9 @@ def _check_visual() -> tuple[str, str]:
     """Verify visual backend is configured."""
     backend = settings.VISUAL_BACKEND.lower()
     if backend in ("placeholder", "pillow"):
-        return "ok", "placeholder (dev mode — watermarked output)"
+        return "ok", "placeholder (local Pillow render — no API key required)"
+    if backend == "pollinations":
+        return "ok", "pollinations (Pollinations.ai — free AI images, no API key required)"
     if backend == "dalle":
         if not settings.VISUAL_API_KEY:
             return "error", "VISUAL_API_KEY is not set (backend=dalle)"

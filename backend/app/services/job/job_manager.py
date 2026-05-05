@@ -46,20 +46,22 @@ logger = logging.getLogger(__name__)
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS jobs (
-    job_id       TEXT PRIMARY KEY,
-    topic        TEXT NOT NULL,
-    status       TEXT NOT NULL DEFAULT 'pending',
-    progress     INTEGER NOT NULL DEFAULT 0,
-    step         TEXT NOT NULL DEFAULT 'queued',
-    video_path   TEXT,
-    error        TEXT,
-    user_id      TEXT,
-    credits_used INTEGER NOT NULL DEFAULT 0,
-    script_style TEXT,
-    voice        TEXT,
-    visual_style TEXT,
-    created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL
+    job_id           TEXT PRIMARY KEY,
+    topic            TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    progress         INTEGER NOT NULL DEFAULT 0,
+    step             TEXT NOT NULL DEFAULT 'queued',
+    video_path       TEXT,
+    error            TEXT,
+    user_id          TEXT,
+    credits_used     INTEGER NOT NULL DEFAULT 0,
+    script_style     TEXT,
+    voice            TEXT,
+    visual_style     TEXT,
+    thumbnail_path   TEXT,
+    duration_seconds REAL,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
 );
 """
 
@@ -77,20 +79,22 @@ class JobStatus(str, Enum):
 @dataclass
 class Job:
     """Represents a single video generation job."""
-    job_id:       str
-    topic:        str
-    status:       JobStatus     = JobStatus.PENDING
-    progress:     int           = 0
-    step:         str           = "queued"
-    video_path:   Path | None   = None
-    error:        str | None    = None
-    user_id:      str | None    = None
-    credits_used: int           = 0
-    script_style: str | None    = None
-    voice:        str | None    = None
-    visual_style: str | None    = None
-    created_at:   datetime      = field(default_factory=lambda: datetime.now(timezone.utc))
-    updated_at:   datetime      = field(default_factory=lambda: datetime.now(timezone.utc))
+    job_id:           str
+    topic:            str
+    status:           JobStatus     = JobStatus.PENDING
+    progress:         int           = 0
+    step:             str           = "queued"
+    video_path:       Path | None   = None
+    error:            str | None    = None
+    user_id:          str | None    = None
+    credits_used:     int           = 0
+    script_style:     str | None    = None
+    voice:            str | None    = None
+    visual_style:     str | None    = None
+    thumbnail_path:   Path | None   = None
+    duration_seconds: float | None  = None
+    created_at:       datetime      = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at:       datetime      = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 # ---------------------------------------------------------------------------
@@ -133,6 +137,16 @@ def _row_to_job(row: sqlite3.Row) -> Job:
         script_style=row["script_style"] if "script_style" in keys else None,
         voice=row["voice"] if "voice" in keys else None,
         visual_style=row["visual_style"] if "visual_style" in keys else None,
+        thumbnail_path=(
+            Path(row["thumbnail_path"])
+            if "thumbnail_path" in keys and row["thumbnail_path"]
+            else None
+        ),
+        duration_seconds=(
+            float(row["duration_seconds"])
+            if "duration_seconds" in keys and row["duration_seconds"] is not None
+            else None
+        ),
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
     )
@@ -180,9 +194,13 @@ class JobManager:
                 # ALTER TABLE ADD COLUMN is idempotent-safe: we catch the
                 # "duplicate column" error and continue.
                 _migrations = [
+                    "ALTER TABLE jobs ADD COLUMN user_id TEXT",
+                    "ALTER TABLE jobs ADD COLUMN credits_used INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE jobs ADD COLUMN script_style TEXT",
                     "ALTER TABLE jobs ADD COLUMN voice TEXT",
                     "ALTER TABLE jobs ADD COLUMN visual_style TEXT",
+                    "ALTER TABLE jobs ADD COLUMN thumbnail_path TEXT",
+                    "ALTER TABLE jobs ADD COLUMN duration_seconds REAL",
                 ]
                 for stmt in _migrations:
                     try:
@@ -278,8 +296,22 @@ class JobManager:
                 conn.close()
         logger.info("[job:%s] Processing — %s (%d%%)", job_id, step, progress)
 
-    def set_done(self, job_id: str, video_path: Path) -> None:
-        """Mark job as DONE and store the output video path."""
+    def set_done(
+        self,
+        job_id: str,
+        video_path: Path,
+        thumbnail_path: Path | None = None,
+        duration_seconds: float | None = None,
+    ) -> None:
+        """
+        Mark job as DONE and store the output video path.
+
+        Args:
+            job_id:           The job to mark as done.
+            video_path:       Path to the completed MP4 file.
+            thumbnail_path:   Optional path to the generated thumbnail image.
+            duration_seconds: Optional video duration in seconds.
+        """
         now = _now_iso()
         with self._write_lock:
             conn = _connect(self._db_path)
@@ -288,10 +320,17 @@ class JobManager:
                     """
                     UPDATE jobs
                     SET status='done', progress=100, step='complete',
-                        video_path=?, updated_at=?
+                        video_path=?, thumbnail_path=?, duration_seconds=?,
+                        updated_at=?
                     WHERE job_id=?
                     """,
-                    (str(video_path), now, job_id),
+                    (
+                        str(video_path),
+                        str(thumbnail_path) if thumbnail_path is not None else None,
+                        duration_seconds,
+                        now,
+                        job_id,
+                    ),
                 )
                 conn.commit()
             finally:
@@ -345,34 +384,60 @@ class JobManager:
 
         return [_row_to_job(r) for r in rows]
 
-    def list_jobs(self, limit: int = 20, offset: int = 0, status: str | None = None) -> tuple[list[Job], int]:
+    def list_jobs(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        status: str | None = None,
+        user_id: str | None = None,
+    ) -> tuple[list[Job], int]:
         """
         Return a paginated list of jobs (newest first) and the total count.
 
         Args:
-            limit:  Maximum number of jobs to return (1–100).
-            offset: Number of jobs to skip.
-            status: Optional status filter (pending, processing, done, failed).
+            limit:   Maximum number of jobs to return (1–100).
+            offset:  Number of jobs to skip.
+            status:  Optional status filter (pending, processing, done, failed).
+            user_id: Optional user ID to scope results to a single user.
 
         Returns:
             (jobs, total) — list of Job objects and the total row count.
         """
-        limit  = max(1, min(100, limit))
+        limit = max(1, min(100, limit))
         offset = max(0, offset)
 
         conn = _connect(self._db_path)
         try:
-            if status:
+            if status and user_id:
                 total = conn.execute(
-                    "SELECT COUNT(*) FROM jobs WHERE status=?", (status,)
+                    "SELECT COUNT(*) FROM jobs WHERE status=? AND user_id=?",
+                    (status, user_id),
+                ).fetchone()[0]
+                rows = conn.execute(
+                    "SELECT * FROM jobs WHERE status=? AND user_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                    (status, user_id, limit, offset),
+                ).fetchall()
+            elif status:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE status=?",
+                    (status,),
                 ).fetchone()[0]
                 rows = conn.execute(
                     "SELECT * FROM jobs WHERE status=? ORDER BY created_at DESC LIMIT ? OFFSET ?",
                     (status, limit, offset),
                 ).fetchall()
+            elif user_id:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE user_id=?",
+                    (user_id,),
+                ).fetchone()[0]
+                rows = conn.execute(
+                    "SELECT * FROM jobs WHERE user_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                    (user_id, limit, offset),
+                ).fetchall()
             else:
                 total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-                rows  = conn.execute(
+                rows = conn.execute(
                     "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
                     (limit, offset),
                 ).fetchall()
@@ -380,6 +445,19 @@ class JobManager:
             conn.close()
 
         return [_row_to_job(r) for r in rows], total
+
+    def get_by_video_filename(self, filename: str) -> Job | None:
+        """Return the job associated with a generated video filename."""
+        conn = _connect(self._db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE video_path LIKE ?",
+                (f"%/{filename}",),
+            ).fetchone()
+        finally:
+            conn.close()
+
+        return _row_to_job(row) if row else None
 
     def count_active_jobs(self) -> int:
         """Return the number of jobs currently in 'processing' state."""
@@ -426,20 +504,16 @@ class JobManager:
 
     def purge_old_videos(self, output_dir: Path, days: int = 7) -> int:
         """
-        Delete MP4 files in *output_dir* whose corresponding job has been
-        purged or whose job is older than *days* days.
+        Delete MP4 video files and JPG thumbnail files in *output_dir* whose
+        corresponding job has been purged or is older than *days* days.
 
         Strategy:
-          1. Collect all video_path values from jobs still in the DB.
-          2. Delete any .mp4 in output_dir that is NOT in that set AND
+          1. Collect all video_path and thumbnail_path values from jobs in the DB.
+          2. Delete any .mp4 or .jpg in output_dir that is NOT in that set AND
              whose mtime is older than *days* days.
 
-        This ensures:
-          - Videos for active/recent jobs are never deleted.
-          - Orphaned files (job purged but file remained) are cleaned up.
-
         Args:
-            output_dir: Directory containing generated MP4 files.
+            output_dir: Directory containing generated MP4 and JPG files.
             days:       Age threshold in days.
 
         Returns:
@@ -447,32 +521,40 @@ class JobManager:
         """
         import time as _time
 
-        # Collect all video paths still referenced in the DB
+        # Collect all referenced output files still in the DB
         conn = _connect(self._db_path)
         try:
             rows = conn.execute(
-                "SELECT video_path FROM jobs WHERE video_path IS NOT NULL"
+                "SELECT video_path, thumbnail_path FROM jobs"
             ).fetchall()
         finally:
             conn.close()
 
-        referenced = {Path(r["video_path"]).resolve() for r in rows}
+        referenced: set[Path] = set()
+        for r in rows:
+            if r["video_path"]:
+                referenced.add(Path(r["video_path"]).resolve())
+            if r["thumbnail_path"]:
+                referenced.add(Path(r["thumbnail_path"]).resolve())
+
         cutoff = _time.time() - days * 86400
         deleted = 0
 
-        for mp4 in output_dir.glob("*.mp4"):
-            if mp4.resolve() in referenced:
-                continue  # still referenced by a job — keep it
-            try:
-                if mp4.stat().st_mtime < cutoff:
-                    mp4.unlink()
-                    deleted += 1
-                    logger.info("Deleted orphaned video: %s", mp4.name)
-            except OSError as exc:
-                logger.warning("Could not delete %s: %s", mp4.name, exc)
+        # Clean up both .mp4 videos and .jpg thumbnails
+        for pattern in ("*.mp4", "*.jpg", "*.jpeg"):
+            for f in output_dir.glob(pattern):
+                if f.resolve() in referenced:
+                    continue  # still referenced by a job — keep it
+                try:
+                    if f.stat().st_mtime < cutoff:
+                        f.unlink()
+                        deleted += 1
+                        logger.info("Deleted orphaned file: %s", f.name)
+                except OSError as exc:
+                    logger.warning("Could not delete %s: %s", f.name, exc)
 
         if deleted:
-            logger.info("Purged %d orphaned video file(s).", deleted)
+            logger.info("Purged %d orphaned output file(s).", deleted)
         return deleted
 
 

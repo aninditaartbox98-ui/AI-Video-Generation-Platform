@@ -2,9 +2,10 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { fetchHealth } from "@/lib/api";
-import { CheckCircle2, AlertCircle, Sparkles } from "lucide-react";
+import { CheckCircle2, AlertCircle, Sparkles, LogOut } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useAuth } from "@/context/AuthContext";
 
 const BREADCRUMBS: Record<string, string> = {
   "/":        "Dashboard",
@@ -17,7 +18,7 @@ const BREADCRUMBS: Record<string, string> = {
 
 export function TopBar() {
   const pathname = usePathname();
-  const { data } = useQuery({
+  const { data, isError: healthError } = useQuery({
     queryKey: ["health"],
     queryFn: fetchHealth,
     refetchInterval: 30_000,
@@ -25,14 +26,15 @@ export function TopBar() {
   });
 
   const status = data?.status;
+  const router = useRouter();
+  const { user, status: authStatus, logout } = useAuth();
 
-  // Resolve breadcrumb label
   const base = "/" + pathname.split("/")[1];
   const label = BREADCRUMBS[base] ?? "Page";
   const isJobDetail = pathname.startsWith("/jobs/") && pathname !== "/jobs";
 
   return (
-    <header className="h-14 shrink-0 border-b border-border bg-surface flex items-center justify-between px-4 md:px-6 gap-4">
+    <header className="h-14 shrink-0 bg-surface border-b border-border flex items-center justify-between px-4 md:px-6 gap-4">
       {/* Breadcrumb */}
       <div className="flex items-center gap-2 text-sm min-w-0">
         <Link href="/" className="text-slate-500 hover:text-slate-300 transition shrink-0">
@@ -68,6 +70,32 @@ export function TopBar() {
           New Video
         </Link>
 
+        {/* Auth */}
+        {authStatus === "authenticated" && user ? (
+          <button
+            type="button"
+            onClick={async () => {
+              await logout();
+              router.push("/login");
+            }}
+            className="inline-flex items-center gap-2 rounded-full border border-border bg-surface-2 px-3 py-1 text-xs font-semibold text-slate-200 hover:border-accent hover:text-accent transition"
+          >
+            <span>{user.name}</span>
+            <LogOut className="w-3.5 h-3.5" />
+          </button>
+        ) : authStatus === "loading" ? (
+          <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface-2 px-3 py-1 text-xs font-semibold text-slate-500">
+            Checking auth…
+          </span>
+        ) : (
+          <Link
+            href="/login"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-3 py-1 text-xs font-semibold text-accent hover:border-accent hover:text-accent-light transition"
+          >
+            Sign in
+          </Link>
+        )}
+
         {/* System status */}
         {status === "ok" ? (
           <span className="flex items-center gap-1.5 text-xs font-medium text-emerald-400 bg-emerald-400/10 border border-emerald-400/20 px-2.5 py-1 rounded-full">
@@ -78,6 +106,11 @@ export function TopBar() {
           <span className="flex items-center gap-1.5 text-xs font-medium text-amber-400 bg-amber-400/10 border border-amber-400/20 px-2.5 py-1 rounded-full">
             <AlertCircle className="w-3 h-3" />
             <span className="hidden sm:inline">Degraded</span>
+          </span>
+        ) : healthError ? (
+          <span className="flex items-center gap-1.5 text-xs font-medium text-red-400 bg-red-400/10 border border-red-400/20 px-2.5 py-1 rounded-full">
+            <AlertCircle className="w-3 h-3" />
+            <span className="hidden sm:inline">Offline</span>
           </span>
         ) : (
           <span className="flex items-center gap-1.5 text-xs font-medium text-slate-500 bg-surface-2 border border-border px-2.5 py-1 rounded-full">

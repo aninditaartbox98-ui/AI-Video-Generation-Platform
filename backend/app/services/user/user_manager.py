@@ -418,6 +418,24 @@ class UserManager:
             finally:
                 conn.close()
 
+    def update_usage_duration(self, job_id: str, duration_seconds: float) -> None:
+        """
+        Update the duration_seconds for an existing usage log entry.
+
+        Called after a job completes to record the actual video duration.
+        Safe to call even if no log entry exists for the job (no-op).
+        """
+        with self._lock:
+            conn = _connect(self._db_path)
+            try:
+                conn.execute(
+                    "UPDATE usage_logs SET duration_seconds=? WHERE job_id=?",
+                    (duration_seconds, job_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
     def get_usage(self, user_id: str) -> UsageSummary:
         """Return aggregated usage stats for *user_id*."""
         conn = _connect(self._db_path)

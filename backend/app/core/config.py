@@ -17,9 +17,11 @@ class Settings(BaseSettings):
 
     # TTS
     # Provider options:
+    #   "silent"     — FFmpeg silence (no TTS, dev/test only)
+    #   "gtts"       — Google TTS (free, real speech, no API key, requires internet)
     #   "coqui"      — local Coqui TTS (no API key, good for dev)
     #   "elevenlabs" — ElevenLabs API  (production, requires TTS_API_KEY + TTS_VOICE_ID)
-    TTS_PROVIDER: str = "coqui"
+    TTS_PROVIDER: str = "gtts"
     TTS_API_KEY: str = ""           # ElevenLabs API key (used when TTS_PROVIDER=elevenlabs)
     TTS_VOICE_ID: str = ""          # ElevenLabs voice ID (e.g. "21m00Tcm4TlvDq8ikWAM")
     TTS_MODEL: str = "eleven_multilingual_v2"   # ElevenLabs model (TTS_PROVIDER=elevenlabs)
@@ -51,9 +53,10 @@ class Settings(BaseSettings):
     SCRIPT_LLM_TEMPERATURE: float = 0.7
 
     # Visual generation
-    # "dalle"       — OpenAI DALL-E 3 (production, requires VISUAL_API_KEY)
-    # "placeholder" — Pillow local render (dev/test only, no API key needed)
-    VISUAL_BACKEND: str = "placeholder"
+    # "dalle"        — OpenAI DALL-E 3 (production, requires VISUAL_API_KEY)
+    # "pollinations" — Pollinations.ai free AI images (no API key, requires internet)
+    # "placeholder"  — Pillow local render (dev/test only, no API key needed)
+    VISUAL_BACKEND: str = "pollinations"
     VISUAL_API_KEY: str = ""                    # OpenAI key for VISUAL_BACKEND=dalle
     VISUAL_DALLE_SIZE: str = "1792x1024"        # DALL-E 3 sizes: 1024x1024, 1792x1024, 1024x1792
     VISUAL_DALLE_QUALITY: str = "standard"      # "standard" or "hd"

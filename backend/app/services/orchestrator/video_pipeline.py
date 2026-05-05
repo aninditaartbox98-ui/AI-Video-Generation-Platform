@@ -7,6 +7,7 @@ Routes call this module; this module calls services.
 Architecture:
     API (routes)
         └── Orchestrator (video_pipeline)
+                ├── variation_engine.build_variation_context()  ← NEW
                 ├── script_service.generate_script()
                 ├── visual_service.generate_image()
                 ├── tts_service.generate_audio()
@@ -23,9 +24,19 @@ and the final video filename share a single traceable identifier.
 
 All exceptions from services are caught here, logged, and re-raised as
 PipelineError so callers never need to know which service failed.
+
+Variation engine:
+    run_multi_scene_pipeline() builds a VariationContext at the start of each
+    job. This context is threaded through every service call to ensure:
+      - Each script has a unique tone, structure, and hook style
+      - Each scene image has unique cinematic attributes (setting, angle, lighting)
+      - TTS parameters vary subtly per job
+      - Video transitions vary per job
+    No variation state is cached between jobs.
 """
 
 import logging
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -33,10 +44,16 @@ from typing import Callable
 from app.core.config import settings
 from app.services.script.script_service import Scene, generate_script
 from app.services.tts.tts_service import generate_audio
+from app.services.variation.variation_engine import (
+    VariationContext,
+    build_variation_context,
+    enrich_visual_prompt,
+)
 from app.services.video.video_service import (
     combine_image_and_audio,
     create_scene_clip,
     concatenate_video_clips,
+    _get_clip_duration,
 )
 from app.services.visual.visual_service import generate_image
 from app.utils.file_utils import (
@@ -55,9 +72,11 @@ logger = logging.getLogger(__name__)
 @dataclass
 class PipelineResult:
     """Returned by both pipeline functions on success."""
-    job_id: str
-    video_path: Path
-    scenes: list[Scene] = field(default_factory=list)  # empty for single-scene
+    job_id:           str
+    video_path:       Path
+    scenes:           list[Scene]  = field(default_factory=list)
+    thumbnail_path:   Path | None  = None
+    duration_seconds: float | None = None
 
 
 class PipelineError(Exception):
@@ -70,6 +89,60 @@ class PipelineError(Exception):
     def __init__(self, message: str, cause: Exception | None = None) -> None:
         super().__init__(message)
         self.cause = cause
+
+
+# ---------------------------------------------------------------------------
+# Post-processing helpers — thumbnail + duration
+# These are best-effort: failures are logged but never crash the pipeline.
+# ---------------------------------------------------------------------------
+
+def _extract_thumbnail(video_path: Path, job_id: str) -> Path | None:
+    """
+    Extract the first frame of *video_path* as a JPEG thumbnail.
+
+    Uses FFmpeg: -ss 0 -frames:v 1 → JPEG.
+    Returns the thumbnail Path on success, None on any failure.
+    """
+    thumb_path = video_path.parent / f"{job_id}_thumb.jpg"
+    cmd = [
+        "ffmpeg", "-y",
+        "-ss", "0",
+        "-i", str(video_path),
+        "-frames:v", "1",
+        "-q:v", "3",          # JPEG quality 1–31, lower = better
+        "-vf", "scale=640:-1", # 640px wide, preserve aspect ratio
+        str(thumb_path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=30)
+        if result.returncode != 0:
+            logger.warning(
+                "[job:%s] Thumbnail extraction failed (exit %d): %s",
+                job_id, result.returncode, result.stderr.decode(errors="replace")[:200],
+            )
+            return None
+        if not thumb_path.exists() or thumb_path.stat().st_size < 100:
+            logger.warning("[job:%s] Thumbnail file missing or empty after extraction.", job_id)
+            return None
+        logger.info("[job:%s] Thumbnail extracted → %s (%d bytes)", job_id, thumb_path.name, thumb_path.stat().st_size)
+        return thumb_path
+    except Exception as exc:
+        logger.warning("[job:%s] Thumbnail extraction error: %s", job_id, exc)
+        return None
+
+
+def _probe_duration(video_path: Path, job_id: str) -> float | None:
+    """
+    Return the duration of *video_path* in seconds using ffprobe.
+    Returns None on any failure — never raises.
+    """
+    try:
+        duration = _get_clip_duration(video_path)
+        logger.info("[job:%s] Duration probed: %.2fs", job_id, duration)
+        return duration
+    except Exception as exc:
+        logger.warning("[job:%s] Duration probe failed: %s", job_id, exc)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -152,8 +225,17 @@ def run_single_scene_pipeline(
         if actual_audio_path is not None:
             cleanup_file(actual_audio_path)
 
+    # Post-processing — best-effort, never crash
+    thumbnail_path = _extract_thumbnail(video_path, job_id)
+    duration_seconds = _probe_duration(video_path, job_id)
+
     logger.info("[job:%s] Single-scene pipeline complete → %s", job_id, video_path.name)
-    return PipelineResult(job_id=job_id, video_path=video_path)
+    return PipelineResult(
+        job_id=job_id,
+        video_path=video_path,
+        thumbnail_path=thumbnail_path,
+        duration_seconds=duration_seconds,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -173,12 +255,14 @@ def run_multi_scene_pipeline(
     Convert a topic into a multi-scene narrated MP4 video with per-scene visuals.
 
     Pipeline:
+        0. Build VariationContext  → unique tone/style/visual params for this job
         1. Generate script  → list[Scene]
         2. For each scene:
-             a. generate_image(visual_prompt)  → scene_N.png
-             b. generate_audio(text)           → scene_N.wav or .mp3
-             c. create_scene_clip(png, audio)  → scene_N.mp4
-        3. concatenate_video_clips([clips])    → final.mp4
+             a. Enrich visual prompt with scene-specific cinematic attributes
+             b. generate_image(enriched_prompt, seed)  → scene_N.png
+             c. generate_audio(text, speed, stability)  → scene_N.wav or .mp3
+             d. create_scene_clip(png, audio)           → scene_N.mp4
+        3. concatenate_video_clips([clips], transition_type)  → final.mp4
         4. Cleanup all intermediate files
 
     Args:
@@ -189,6 +273,7 @@ def run_multi_scene_pipeline(
                            pipeline milestone. Used by the async runner to update the
                            job manager without coupling the pipeline to job concepts.
         script_style:      Optional narration style hint for the LLM (e.g. 'cinematic').
+                           If not provided, the variation engine picks one randomly.
         voice:             Optional voice name/ID hint for TTS.
         visual_style:      Optional visual style hint for image generation.
 
@@ -210,9 +295,50 @@ def run_multi_scene_pipeline(
     video_path = settings.OUTPUT_DIR / f"{job_id}_video.mp4"
     scenes: list[Scene] = []
 
+    # Resolve scene count early so we can size the variation context correctly
+    effective_scene_count = scene_count if scene_count is not None else settings.SCRIPT_SCENES_COUNT
+
     logger.info(
         "[job:%s] Starting multi-scene pipeline for topic=%r (style=%r, voice=%r, visual=%r)",
         job_id, topic, script_style, voice, visual_style,
+    )
+
+    # ------------------------------------------------------------------
+    # Step 0 — build variation context  (fresh per job, never cached)
+    # ------------------------------------------------------------------
+    variation_ctx: VariationContext = build_variation_context(
+        job_id=job_id,
+        scene_count=effective_scene_count,
+        script_style=script_style,
+        visual_style=visual_style,
+    )
+    logger.info(
+        "[job:%s] ── Variation Context ─────────────────────────────────",
+        job_id,
+    )
+    logger.info(
+        "[job:%s]   tone=%r  style=%r  structure=%r  hook=%r",
+        job_id, variation_ctx.tone, variation_ctx.script_style,
+        variation_ctx.structure, variation_ctx.hook_style,
+    )
+    logger.info(
+        "[job:%s]   transition=%r  tts_speed=%.2f  tts_stability=%.2f",
+        job_id, variation_ctx.transition_type,
+        variation_ctx.tts_speed, variation_ctx.tts_stability,
+    )
+    logger.info(
+        "[job:%s]   cta=%r",
+        job_id, variation_ctx.cta_variation,
+    )
+    for sv in variation_ctx.scene_variations:
+        logger.info(
+            "[job:%s]   scene[%d]: %s | %s | %s | %s | seed=%d",
+            job_id, sv.index, sv.camera_angle, sv.setting,
+            sv.time_of_day, sv.lighting, sv.seed,
+        )
+    logger.info(
+        "[job:%s] ────────────────────────────────────────────────────────",
+        job_id,
     )
 
     try:
@@ -222,7 +348,12 @@ def run_multi_scene_pipeline(
         _progress("Generating script", 5)
         logger.info("[job:%s] Step 1/3 — generating script", job_id)
         try:
-            scenes = generate_script(topic=topic, scene_count=scene_count, style=script_style)
+            scenes = generate_script(
+                topic=topic,
+                scene_count=scene_count,
+                style=script_style,
+                variation_context=variation_ctx,
+            )
         except (ValueError, RuntimeError) as exc:
             raise PipelineError(f"Script generation failed: {exc}", cause=exc) from exc
 
@@ -245,17 +376,30 @@ def run_multi_scene_pipeline(
 
             base_pct = int(10 + scene.index * scene_budget)
 
-            # 2a — image
+            # Get per-scene variation attributes
+            scene_var = variation_ctx.get_scene_variation(scene.index)
+
+            # 2a — image (with enriched prompt + unique seed)
             _progress(f"Scene {scene.index + 1}/{len(scenes)}: generating image", base_pct)
+
+            # Enrich the visual prompt with cinematic variation tokens
+            enriched_prompt = enrich_visual_prompt(scene.visual_prompt, scene_var)
+
             logger.info(
-                "[job:%s]   Scene %d/%d — visual: %r",
-                job_id, scene.index + 1, len(scenes), scene.visual_prompt[:60],
+                "[job:%s]   Scene %d/%d — visual prompt (enriched): %r",
+                job_id, scene.index + 1, len(scenes), enriched_prompt,
+            )
+            logger.info(
+                "[job:%s]   Scene %d/%d — seed=%d, art=%r, lighting=%r",
+                job_id, scene.index + 1, len(scenes),
+                scene_var.seed, scene_var.art_style, scene_var.lighting,
             )
             try:
                 generate_image(
-                    prompt=scene.visual_prompt,
+                    prompt=enriched_prompt,
                     output_path=scene_image,
-                    style=visual_style,
+                    style=visual_style or variation_ctx.script_style,
+                    seed=scene_var.seed,
                 )
             except (EnvironmentError, RuntimeError) as exc:
                 raise PipelineError(
@@ -263,20 +407,23 @@ def run_multi_scene_pipeline(
                 ) from exc
             scene_image_paths.append(scene_image)
 
-            # 2b — audio (capture actual returned path — suffix may be .wav or .mp3)
+            # 2b — audio (with variation speed/stability)
             _progress(
                 f"Scene {scene.index + 1}/{len(scenes)}: generating audio",
                 base_pct + int(scene_budget * 0.4),
             )
             logger.info(
-                "[job:%s]   Scene %d/%d — audio: %r",
-                job_id, scene.index + 1, len(scenes), scene.text[:60],
+                "[job:%s]   Scene %d/%d — audio: %r (speed=%.2f)",
+                job_id, scene.index + 1, len(scenes), scene.text[:60], variation_ctx.tts_speed,
             )
             try:
                 actual_audio = generate_audio(
                     text=scene.text,
                     output_path=prefix,
                     voice=voice,
+                    speed_factor=variation_ctx.tts_speed,
+                    stability=variation_ctx.tts_stability,
+                    similarity_boost=variation_ctx.tts_similarity,
                 )
             except (EnvironmentError, ValueError, RuntimeError) as exc:
                 raise PipelineError(
@@ -309,9 +456,16 @@ def run_multi_scene_pipeline(
         # Step 3 — concatenate all clips into the final video  (80 → 100%)
         # ------------------------------------------------------------------
         _progress("Assembling final video", 85)
-        logger.info("[job:%s] Step 3/3 — concatenating %d clips", job_id, len(scene_clip_paths))
+        logger.info(
+            "[job:%s] Step 3/3 — concatenating %d clips (transition=%r)",
+            job_id, len(scene_clip_paths), variation_ctx.transition_type,
+        )
         try:
-            concatenate_video_clips(clip_paths=scene_clip_paths, output_path=video_path)
+            concatenate_video_clips(
+                clip_paths=scene_clip_paths,
+                output_path=video_path,
+                transition_type=variation_ctx.transition_type,
+            )
         except (ValueError, EnvironmentError, RuntimeError) as exc:
             raise PipelineError(f"Video assembly failed: {exc}", cause=exc) from exc
 
@@ -323,8 +477,22 @@ def run_multi_scene_pipeline(
         cleanup_files(scene_audio_paths)
         cleanup_files(scene_clip_paths)
 
+    # ------------------------------------------------------------------
+    # Post-processing — thumbnail + duration (best-effort, never crash)
+    # ------------------------------------------------------------------
+    _progress("Finalizing", 95)
+    thumbnail_path = _extract_thumbnail(video_path, job_id)
+    duration_seconds = _probe_duration(video_path, job_id)
+
     logger.info(
-        "[job:%s] Multi-scene pipeline complete → %s (%d scenes)",
+        "[job:%s] Multi-scene pipeline complete → %s (%d scenes, tone=%r, transition=%r)",
         job_id, video_path.name, len(scenes),
+        variation_ctx.tone, variation_ctx.transition_type,
     )
-    return PipelineResult(job_id=job_id, video_path=video_path, scenes=scenes)
+    return PipelineResult(
+        job_id=job_id,
+        video_path=video_path,
+        scenes=scenes,
+        thumbnail_path=thumbnail_path,
+        duration_seconds=duration_seconds,
+    )

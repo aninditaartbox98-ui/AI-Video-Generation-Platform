@@ -35,6 +35,14 @@ class SceneSchema(BaseModel):
     text: str
     duration: float
     visual_prompt: str
+    scene_goal: str = Field(
+        default="",
+        description="What this scene delivers narratively or emotionally.",
+    )
+    mood: str = Field(
+        default="",
+        description="Cinematic tone of this scene: dramatic, tense, calm, futuristic, etc.",
+    )
 
 
 class TopicVideoRequest(BaseModel):
@@ -98,6 +106,10 @@ class JobStatusResponse(BaseModel):
     error: str | None = None
     created_at: str
     updated_at: str
+    # Extended fields — always present, null when not applicable
+    credits_used: int = 0
+    thumbnail_url: str | None = None
+    duration_seconds: float | None = None
 
 
 class JobListResponse(BaseModel):

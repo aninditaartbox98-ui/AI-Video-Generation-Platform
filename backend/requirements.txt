@@ -2,12 +2,15 @@ fastapi==0.111.0
 uvicorn[standard]==0.29.0
 pydantic==2.7.1
 pydantic-settings==2.2.1
-TTS==0.22.0
-Pillow==10.3.0
+TTS==0.22.0; python_version < "3.12"
+Pillow==10.3.0; python_version < "3.14"
 httpx==0.27.0
 pytest==8.2.0
 pytest-asyncio==0.23.7
+# Free TTS provider — real speech, no API key required:
+gTTS==2.5.1
 # External AI providers — install only what you need:
 # pip install openai==1.30.1      (SCRIPT_LLM_PROVIDER=openai or VISUAL_BACKEND=dalle)
 # pip install anthropic==0.28.0   (SCRIPT_LLM_PROVIDER=anthropic)
 # ElevenLabs uses httpx (already listed above) — no extra package needed.
+# Pollinations.ai uses httpx (already listed above) — no extra package needed.

@@ -256,7 +256,11 @@ def create_scene_clip(
 # concatenate_video_clips  (step 11: xfade transitions)
 # ---------------------------------------------------------------------------
 
-def _build_xfade_filter(durations: list[float], transition_duration: float) -> str:
+def _build_xfade_filter(
+    durations: list[float],
+    transition_duration: float,
+    transition_type: str = "fade",
+) -> str:
     """
     Build an FFmpeg filter_complex string that chains xfade (video) and
     acrossfade (audio) transitions between N clips.
@@ -279,6 +283,8 @@ def _build_xfade_filter(durations: list[float], transition_duration: float) -> s
     Args:
         durations:           List of clip durations in seconds (one per clip).
         transition_duration: Crossfade duration in seconds.
+        transition_type:     FFmpeg xfade transition name (e.g. "fade", "wipe",
+                             "slide", "zoom", "dissolve"). Defaults to "fade".
 
     Returns:
         A filter_complex string ready to pass to FFmpeg -filter_complex.
@@ -287,6 +293,34 @@ def _build_xfade_filter(durations: list[float], transition_duration: float) -> s
         ValueError: If transition_duration >= any clip duration.
     """
     n = len(durations)
+
+    # Validate transition type — fall back to "fade" if unsupported
+    _VALID_XFADE_TRANSITIONS = {
+        "fade", "wipeleft", "wiperight", "wipeup", "wipedown",
+        "slideleft", "slideright", "slideup", "slidedown",
+        "circlecrop", "rectcrop", "distance", "fadeblack", "fadewhite",
+        "radial", "smoothleft", "smoothright", "smoothup", "smoothdown",
+        "circleopen", "circleclose", "vertopen", "vertclose",
+        "horzopen", "horzclose", "dissolve", "pixelize", "diagtl",
+        "diagtr", "diagbl", "diagbr", "hlslice", "hrslice",
+        "vuslice", "vdslice", "hblur", "fadegrays", "wipetl",
+        "wipetr", "wipebl", "wipebr", "squeezev", "squeezeh",
+        "zoomin", "fadefast", "fadeslow",
+    }
+    # Map simplified names to FFmpeg xfade names
+    _TRANSITION_ALIASES = {
+        "wipe":    "wipeleft",
+        "slide":   "slideleft",
+        "zoom":    "zoomin",
+        "dissolve": "dissolve",
+        "fade":    "fade",
+    }
+    effective_type = _TRANSITION_ALIASES.get(transition_type, transition_type)
+    if effective_type not in _VALID_XFADE_TRANSITIONS:
+        logger.warning(
+            "Unknown xfade transition type %r — falling back to 'fade'", transition_type
+        )
+        effective_type = "fade"
 
     for i, d in enumerate(durations):
         if transition_duration >= d:
@@ -316,7 +350,7 @@ def _build_xfade_filter(durations: list[float], transition_duration: float) -> s
         a_in_b = f"[{i+1}:a]"
         a_out  = f"[a{i+1}{i+2}]" if i < n - 2 else "[aout]"
         video_parts.append(
-            f"{v_in_a}{v_in_b}xfade=transition=fade"
+            f"{v_in_a}{v_in_b}xfade=transition={effective_type}"
             f":duration={transition_duration}:offset={offset}{v_out}"
         )
         audio_parts.append(
@@ -363,7 +397,11 @@ def _hard_cut_concat(clip_paths: list[Path], output_path: Path) -> Path:
     return output_path
 
 
-def concatenate_video_clips(clip_paths: list[Path], output_path: Path) -> Path:
+def concatenate_video_clips(
+    clip_paths: list[Path],
+    output_path: Path,
+    transition_type: str = "fade",
+) -> Path:
     """
     Assemble ordered MP4 clips into a final MP4 with smooth crossfade transitions.
 
@@ -374,26 +412,13 @@ def concatenate_video_clips(clip_paths: list[Path], output_path: Path) -> Path:
         - 2+ clips, transition = 0:  hard-cut concat demuxer (stream copy).
 
     The transition duration is controlled by VIDEO_TRANSITION_DURATION in .env.
-
-    Filter graph (for N clips, transition duration T):
-
-        Video chain:
-            [0:v][1:v] xfade=fade:T:offset=(d0-T)          [v12]
-            [v12][2:v] xfade=fade:T:offset=(d0+d1-2T)       [v23]
-            ...
-
-        Audio chain:
-            [0:a][1:a] acrossfade=d=T                        [a12]
-            [a12][2:a] acrossfade=d=T                        [a23]
-            ...
-
-    All clips are re-encoded (libx264 / aac) when transitions are applied —
-    stream copy is not possible with filter graphs.  The same codec settings
-    as create_scene_clip() are used so quality is consistent.
+    The transition type is supplied by the caller (from VariationContext).
 
     Args:
-        clip_paths:  Ordered list of MP4 scene clips.
-        output_path: Destination path for the final MP4.
+        clip_paths:      Ordered list of MP4 scene clips.
+        output_path:     Destination path for the final MP4.
+        transition_type: FFmpeg xfade transition name (e.g. "fade", "wipe",
+                         "slide", "zoom", "dissolve"). Defaults to "fade".
 
     Returns:
         The resolved path to the final MP4.
@@ -433,8 +458,8 @@ def concatenate_video_clips(clip_paths: list[Path], output_path: Path) -> Path:
 
     # ── Crossfade transition ──────────────────────────────────────────────────
     logger.info(
-        "Assembling %d clips with %.2fs crossfade → %s",
-        len(clip_paths), transition, output_path.name,
+        "Assembling %d clips with %.2fs %s transition → %s",
+        len(clip_paths), transition, transition_type, output_path.name,
     )
 
     # Probe each clip's duration — required for accurate xfade offset calculation
@@ -445,8 +470,8 @@ def concatenate_video_clips(clip_paths: list[Path], output_path: Path) -> Path:
         logger.debug("  %s → %.3fs", clip.name, d)
         durations.append(d)
 
-    # Build the filter_complex string
-    filter_graph = _build_xfade_filter(durations, transition)
+    # Build the filter_complex string with the chosen transition type
+    filter_graph = _build_xfade_filter(durations, transition, transition_type=transition_type)
     logger.debug("filter_complex:\n%s", filter_graph)
 
     # Build the FFmpeg command:

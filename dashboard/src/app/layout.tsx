@@ -1,9 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { Providers } from "@/components/Providers";
-import { Sidebar } from "@/components/Sidebar";
-import { TopBar } from "@/components/TopBar";
 import { ToastProvider } from "@/components/Toast";
+import { AppShell } from "@/components/AppShell";
+import { TestModeBanner } from "@/components/TestModeBanner";
 
 export const metadata: Metadata = {
   title: "AI Video Generator",
@@ -25,17 +25,8 @@ export default function RootLayout({
       <body suppressHydrationWarning>
         <Providers>
           <ToastProvider>
-            <div className="flex flex-col md:flex-row h-screen overflow-hidden bg-[#0f1117] text-slate-200 antialiased">
-              <Sidebar />
-              <div className="flex flex-col flex-1 overflow-hidden min-w-0">
-                <TopBar />
-                <main className="flex-1 overflow-y-auto p-6 pb-20 md:pb-6">
-                  <div className="max-w-7xl mx-auto w-full">
-                    {children}
-                  </div>
-                </main>
-              </div>
-            </div>
+            <TestModeBanner />
+            <AppShell>{children}</AppShell>
           </ToastProvider>
         </Providers>
       </body>
