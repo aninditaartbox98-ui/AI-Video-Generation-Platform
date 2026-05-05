@@ -184,9 +184,18 @@ backend/assets/scripts/
 !dashboard/src/lib/**
 
 # ============================================================
-# ISOLATED: AI-Video-Generation-Platform/ is the OLD nested copy
-# of this project. It is NOT the live version.
-# The live version is: backend/ + dashboard/ at root level.
-# This folder is kept for reference only — do NOT run or modify it.
+# REMOVED: AI-Video-Generation-Platform/ was the OLD nested copy.
+# It has been deleted. The live version is backend/ + dashboard/.
+# REMOVED: frontend/ was the legacy static UI, replaced by dashboard/.
 # ============================================================
-# AI-Video-Generation-Platform/  <-- tracked as submodule ref, do not delete
+AI-Video-Generation-Platform/
+frontend/
+
+# Runtime artifacts — never commit these
+backend/jobs.db
+backend/outputs/
+backend/__pycache__/
+backend/.pytest_cache/
+backend/app/**/__pycache__/
+backend/tests/**/__pycache__/
+backend/scripts/__pycache__/
