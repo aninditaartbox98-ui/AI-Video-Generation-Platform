@@ -182,3 +182,11 @@ backend/assets/scripts/
 
 !dashboard/src/lib/
 !dashboard/src/lib/**
+
+# ============================================================
+# ISOLATED: AI-Video-Generation-Platform/ is the OLD nested copy
+# of this project. It is NOT the live version.
+# The live version is: backend/ + dashboard/ at root level.
+# This folder is kept for reference only — do NOT run or modify it.
+# ============================================================
+# AI-Video-Generation-Platform/  <-- tracked as submodule ref, do not delete
